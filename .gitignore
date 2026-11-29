@@ -1,0 +1,5 @@
+.env*
+node_modules/
+*.json.bak
+dienstplan-sicherung-*.json
+.DS_Store
