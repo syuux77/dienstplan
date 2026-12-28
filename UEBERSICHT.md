@@ -38,6 +38,7 @@ Im Repository liegen **keine Plandaten**, nur der Programmcode. Neue App-Version
 - 28.12.2026: Version 1.1 – Fehlerbehebungen: Ein-/Austrittsdatum statt Archiv, automatische Zwischenstände, Schutz bei beschädigten Daten und mehreren Tabs, Prüfung gegen den Folgemonat, Stundensaldo über Monate, Soll bei Samstagsfeiertagen und am 24./31.12., Neuverteilen mit Erhalt der von Hand gesetzten Dienste
 
 - 28.12.2026: Version 1.2 – einheitliches Designsystem in allen Bereichen, Fehler und Hinweise auch ohne Farbe erkennbar, Meldungen verdecken die Besetzung nicht mehr
+- 28.12.2026: Version 1.3 – Monatsplan dichter und mit Mehrfachauswahl, Kopieren und Prüfliste zum Durchgehen; eigene Erfassung für Wünsche und Urlaub; drei Varianten im Vergleich; Abtippen Person für Person mit Haken
 
 ## Nächste Schritte
 - Echte Dienstvereinbarung eintragen (Werte unter „Regeln“)

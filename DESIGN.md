@@ -38,10 +38,12 @@ Standard für jede Änderung an der Oberfläche. Ziel: ein ruhiges, dichtes Arbe
 | Kennzahl | `.kpi` | Eine Zahl mit kurzer Beschriftung |
 | Status | `.chip` | Kurzer Zustand, höchstens drei Wörter |
 | Hinweisfläche | `.banner` | Erklärung, die stehen bleibt |
-| Meldung | `.toast` | Bestätigung nach einer Aktion, oben, verschwindet von selbst |
+| Meldung | `.toast` | Bestätigung nach einer Aktion, oben rechts, verschwindet von selbst |
 | Kürzel | `.code` | Dienst oder Abwesenheit außerhalb des Plans |
-| Planraster | `table.plan` | Der Monatsplan |
+| Planraster | `table.plan` | Der Monatsplan. Felder 24 px hoch, Auswahl blau umrandet, vom Vorschlag geändert mit blauer Kante |
 | Prüfhinweis | `.issue` | Fehler oder Hinweis in der Seitenleiste |
+| Statuszeile | `.stats` | Kennzahlen neben dem Monat, wenn der Platz dem Plan gehört |
+| Aufklappmenü | `details.menu` | Seltene Aktionen hinter „⋯“ |
 
 ## Texte
 Du-Form, kurze Sätze, deutsche Fachbegriffe der Station. Eine Meldung sagt, was passiert ist und was als Nächstes zu tun ist: „Urlaub eingetragen. 2 Dienste sind jetzt frei, bitte Besetzung prüfen.“

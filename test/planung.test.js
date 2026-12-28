@@ -121,3 +121,14 @@ test('Daten aus Version 1.0 werden übernommen', () => {
   assert.equal(st.people[1].until, '');
   assert.deepEqual(st.plans['2026-11'].manual, { p1: { 1: 1, 3: 1 }, p2: { 2: 1 } });
 });
+
+test('andere Startreihenfolge ergibt eine andere Variante mit denselben festen Feldern', () => {
+  const key = '2027-01';
+  const st = demoState(key);
+  const pid = st.people[0].id;
+  st.plans[key] = { cells: { [pid]: ['', '', '', 'S'] }, manual: { [pid]: { 4: 1 } }, status: 'draft', log: [], version: 1 };
+  const [a, b] = [generate(st, key, st.settings.gen), generate(st, key, { ...st.settings.gen, from: 1 })];
+  assert.notDeepEqual(a.cells, b.cells);
+  assert.equal(a.cells[pid][3], 'S');
+  assert.equal(b.cells[pid][3], 'S');
+});

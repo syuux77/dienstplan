@@ -9,7 +9,8 @@ const TRIES = 16;
 // Bleiben Fehler übrig, werden weitere Varianten mit anderer Reihenfolge probiert. Die beste gewinnt.
 export function generate(state, key, opts = {}) {
   let best = null;
-  for (let seed = 0; seed < TRIES; seed++) {
+  const from = Number(opts.from) || 0; // andere Startreihenfolge ergibt eine andere Variante
+  for (let seed = from; seed < from + TRIES; seed++) {
     const r = attempt(state, key, opts, seed);
     const better = !best || r.result.errors < best.result.errors
       || (r.result.errors === best.result.errors && r.result.warns < best.result.warns);
