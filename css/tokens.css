@@ -1,0 +1,96 @@
+/* Designsystem Dienstplaner: einzige Quelle für Farben, Schrift, Abstände und Rundungen.
+   Regeln und Bausteine: DESIGN.md. Dienstfarben stehen für den Excel-Export zusätzlich in js/data.js (CODE_COLORS). */
+:root {
+  color-scheme: light;
+
+  /* Flächen und Linien */
+  --bg: #F3F5F8;
+  --surface: #FFFFFF;
+  --subtle: #E9EDF3;
+  --line: #E2E6EC;
+  --line-strong: #CBD2DC;
+  --line-control: #848D9D;
+
+  /* Text */
+  --ink: #15181E;
+  --ink-2: #3A4250;
+  --muted: #5B6472;
+  --on-solid: #FFFFFF;
+
+  /* Handlung */
+  --primary: #1F5FD1;
+  --primary-strong: #174AA3;
+  --primary-soft: #EAF0FC;
+
+  /* Zustand */
+  --error: #C62828;
+  --error-ink: #A31F1F;
+  --error-soft: #FDECEC;
+  --warn: #A86200;
+  --warn-ink: #8A5200;
+  --warn-soft: #FFF4DC;
+  --ok: #1E7A46;
+  --ok-ink: #1E6B3F;
+  --ok-soft: #E6F4EC;
+
+  /* Dienste */
+  --shift-f: #FFF0B3;
+  --shift-f-ink: #6B4E00;
+  --shift-s: #FFC794;
+  --shift-s-ink: #7A3300;
+  --shift-n: #C9D1FF;
+  --shift-n-ink: #2A2F8F;
+
+  /* Abwesenheiten */
+  --abs-u: #CDEFD8;
+  --abs-u-ink: #1D5E36;
+  --abs-w: #FFFFFF;
+  --abs-w-ink: #5B6472;
+  --abs-fb: #E3E7ED;
+  --abs-fb-ink: #3A4250;
+  --abs-bs: #E3E7ED;
+  --abs-bs-ink: #3A4250;
+  --abs-ab: #EDE3F5;
+  --abs-ab-ink: #5A2D7A;
+  --abs-fa: #F1F3F6;
+  --abs-fa-ink: #3A4250;
+
+  /* Raster */
+  --weekend: #E9EDF3;
+  --holiday: #FBE0B8;
+  --row-active: #E3ECFC;
+  --day-active: #CFDFFB;
+
+  /* Schrift */
+  --font: "Segoe UI", system-ui, -apple-system, sans-serif;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-base: 14px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --text-2xl: 24px;
+
+  /* Abstände */
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 8px;
+  --space-4: 12px;
+  --space-5: 16px;
+  --space-6: 24px;
+  --space-7: 32px;
+
+  /* Rundungen */
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+
+  /* Höhe von Bedienelementen */
+  --control: 36px;
+  --control-sm: 28px;
+
+  /* Tiefe */
+  --shadow-1: 0 1px 2px rgba(21, 24, 30, .16);
+  --shadow-2: 0 16px 48px rgba(21, 24, 30, .28);
+  --scrim: rgba(21, 24, 30, .45);
+}

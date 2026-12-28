@@ -8,14 +8,27 @@ const AUTO_KEEP = 7;
 export const WD = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
 export const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
 
+// Fläche und Schrift je Kürzel für den Excel-Export, gleich wie in css/tokens.css
+export const CODE_COLORS = {
+  F: ['#FFF0B3', '#6B4E00'],
+  S: ['#FFC794', '#7A3300'],
+  N: ['#C9D1FF', '#2A2F8F'],
+  U: ['#CDEFD8', '#1D5E36'],
+  W: ['#FFFFFF', '#5B6472'],
+  FB: ['#E3E7ED', '#3A4250'],
+  BS: ['#E3E7ED', '#3A4250'],
+  AB: ['#EDE3F5', '#5A2D7A'],
+  FA: ['#F1F3F6', '#3A4250'],
+};
+
 // Abwesenheiten / besondere Tage (keine Dienste)
 export const ABS_TYPES = {
-  U: { name: 'Urlaub', credit: true, bg: '#CDEFD8', fg: '#1D5E36' },
-  W: { name: 'Wunschfrei', credit: false, bg: '#FFFFFF', fg: '#5B6472', dashed: true },
-  FB: { name: 'Fortbildung', credit: true, bg: '#E3E7ED', fg: '#3A4250' },
-  BS: { name: 'Berufsschule', credit: true, bg: '#E3E7ED', fg: '#3A4250' },
-  AB: { name: 'Abwesend', credit: true, bg: '#EDE3F5', fg: '#5A2D7A' },
-  FA: { name: 'Freizeitausgleich', credit: false, bg: '#F1F3F6', fg: '#3A4250' },
+  U: { name: 'Urlaub', credit: true },
+  W: { name: 'Wunschfrei', credit: false, dashed: true },
+  FB: { name: 'Fortbildung', credit: true },
+  BS: { name: 'Berufsschule', credit: true },
+  AB: { name: 'Abwesend', credit: true },
+  FA: { name: 'Freizeitausgleich', credit: false },
 };
 
 export const RESTRICTIONS = {
@@ -30,9 +43,9 @@ export function defaultSettings() {
   return {
     station: 'Station',
     shifts: [
-      { code: 'F', name: 'Früh', start: '06:00', end: '14:15', pause: 30, bg: '#FFF0B3', fg: '#6B4E00' },
-      { code: 'S', name: 'Spät', start: '13:45', end: '22:00', pause: 30, bg: '#FFD8B5', fg: '#8A3B00' },
-      { code: 'N', name: 'Nacht', start: '21:30', end: '06:30', pause: 45, bg: '#D6DCFF', fg: '#2A2F8F' },
+      { code: 'F', name: 'Früh', start: '06:00', end: '14:15', pause: 30 },
+      { code: 'S', name: 'Spät', start: '13:45', end: '22:00', pause: 30 },
+      { code: 'N', name: 'Nacht', start: '21:30', end: '06:30', pause: 45 },
     ],
     coverage: {
       weekday: { F: { total: 8, pfk: 5 }, S: { total: 7, pfk: 4 }, N: { total: 3, pfk: 2 } },

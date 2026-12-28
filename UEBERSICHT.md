@@ -24,6 +24,7 @@ Im Repository liegen **keine Plandaten**, nur der Programmcode. Neue App-Version
 
 ## Aufbau
 - `index.html`, `css/app.css` – Oberfläche
+- `css/tokens.css`, `DESIGN.md` – Designsystem: Farben, Schrift, Abstände, Bausteine und ihre Regeln
 - `js/data.js` – Datenmodell, Speicher, Feiertage
 - `js/rules.js` – Regel-Prüfung (Gesetz, Tarif, Dienstvereinbarung, Profile, Besetzung)
 - `js/generator.js` – Plan-Vorschlag
@@ -35,6 +36,8 @@ Im Repository liegen **keine Plandaten**, nur der Programmcode. Neue App-Version
 - 29.11.2026: Version 1.0 – Monatsplan mit Live-Prüfung, Vorschlag, Mitarbeitende, Regeln, Excel (Kopieren/.xlsx), Druck, Sicherung
 
 - 28.12.2026: Version 1.1 – Fehlerbehebungen: Ein-/Austrittsdatum statt Archiv, automatische Zwischenstände, Schutz bei beschädigten Daten und mehreren Tabs, Prüfung gegen den Folgemonat, Stundensaldo über Monate, Soll bei Samstagsfeiertagen und am 24./31.12., Neuverteilen mit Erhalt der von Hand gesetzten Dienste
+
+- 28.12.2026: Version 1.2 – einheitliches Designsystem in allen Bereichen, Fehler und Hinweise auch ohne Farbe erkennbar, Meldungen verdecken die Besetzung nicht mehr
 
 ## Nächste Schritte
 - Echte Dienstvereinbarung eintragen (Werte unter „Regeln“)
