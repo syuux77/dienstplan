@@ -122,8 +122,8 @@ table.plan tbody tr > td.c.rng { background: var(--day-active); box-shadow: inse
 table.plan td.c.sel > i { outline: 2px solid var(--primary) !important; outline-offset: 0 !important; }
 table.plan td.c.new { box-shadow: inset 3px 0 0 var(--primary); }
 table.plan td.c.dim > i { opacity: .3; }
-table.plan td.c.err > i { box-shadow: inset 0 0 0 2px var(--error); }
-table.plan td.c.err > i::before { content: '!'; position: absolute; left: 0; top: 0; width: 12px; border-radius: var(--radius-sm); background: var(--error); color: var(--on-solid); font-size: var(--text-xs); line-height: 13px; }
+table.plan td.c.err > i { padding-left: var(--space-3); box-shadow: inset 0 0 0 2px var(--error); }
+table.plan td.c.err > i::before { content: '!'; position: absolute; left: 0; top: 0; width: 9px; border-radius: var(--radius-sm); background: var(--error); color: var(--on-solid); font-size: var(--text-xs); line-height: 13px; }
 table.plan td.c.warn > i { border-bottom: 3px dotted var(--warn-ink); }
 table.plan td.c:hover > i { filter: brightness(.96); outline: 1px solid var(--line-control); }
 table.plan td.sum { font-size: var(--text-sm); padding: 0 var(--space-2); text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line); color: var(--muted); }
