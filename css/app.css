@@ -61,7 +61,7 @@ main { padding: 18px 24px 40px; max-width: 1800px; margin: 0 auto; outline: none
 .seg.must button.on.m { color: var(--red-t); }
 .seg.must button.on.s { color: var(--amber-t); }
 label.field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); font-weight: 600; }
-input[type=text], input[type=number], input[type=date], input[type=time], select, textarea { border: 1px solid var(--line2); border-radius: 9px; padding: 9px 10px; background: #fff; font-size: 14px; color: var(--ink); min-height: 40px; }
+input[type=text], input[type=number], input[type=date], input[type=month], input[type=time], select, textarea { border: 1px solid var(--line2); border-radius: 9px; padding: 9px 10px; background: #fff; font-size: 14px; color: var(--ink); min-height: 40px; }
 input:focus-visible, select:focus-visible, button:focus-visible, a:focus-visible, td:focus-visible { outline: 3px solid #9CBAF0; outline-offset: 1px; }
 input[type=checkbox], input[type=radio] { width: 20px; height: 20px; accent-color: var(--blue); margin: 0; flex: none; }
 .check { display: flex; gap: 10px; align-items: center; padding: 6px 0; cursor: pointer; }
@@ -99,7 +99,10 @@ table.plan .name { position: sticky; left: 0; background: #fff; z-index: 2; text
 table.plan thead th.name { z-index: 4; }
 table.plan .name b { display: block; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 table.plan .name span { font-size: 11px; color: var(--muted); white-space: nowrap; }
-table.plan td.c { width: 32px; min-width: 32px; height: 34px; border-bottom: 1px solid #F0F2F5; cursor: pointer; }
+table.plan td.c { width: 32px; min-width: 32px; height: 34px; border-bottom: 1px solid #F0F2F5; cursor: pointer; position: relative; scroll-margin: 44px 8px 92px 156px; }
+table.plan td.c.man::after { content: ''; position: absolute; right: 4px; bottom: 5px; width: 4px; height: 4px; border-radius: 50%; background: var(--ink2); }
+table.plan td.c.abs::before { content: attr(data-abs); position: absolute; right: 0; top: 0; z-index: 1; padding: 0 2px; border-radius: 4px; background: var(--red); color: #fff; font-size: 9px; font-weight: 700; line-height: 12px; }
+table.plan td.c.out { background: repeating-linear-gradient(135deg, #E9ECF0 0 3px, #F6F7F9 3px 7px); }
 table.plan td.c > i { display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; margin: 0 auto; border-radius: 6px; font-style: normal; font-weight: 700; font-size: 12px; }
 table.plan td.c.we { background: #F6F7F9; }
 table.plan td.c.sel > i { outline: 3px solid var(--blue); outline-offset: 1px; }

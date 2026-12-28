@@ -1,11 +1,12 @@
 // Dienstplaner – Oberfläche
 import * as Data from './data.js';
 import { WD, MONTHS, ABS_TYPES, RESTRICTIONS, QUALS, monthDays, parseYm, shiftYm, ymKey, fmtH, shiftHours, isoDate } from './data.js';
-import { analyze, candidates, activePeople, absenceMap, getCells, shiftMap } from './rules.js';
+import { analyze, candidates, activePeople, absenceMap, getCells, employedOn } from './rules.js';
 import { generate } from './generator.js';
 import { demoState } from './demo.js';
 
-let state = Data.load();
+const loaded = Data.load();
+let state = loaded.state;
 const today = new Date();
 const ui = {
   view: 'plan',
@@ -19,12 +20,15 @@ const ui = {
   teamQ: '',
   undo: [],
   xlWay: 'copy',
+  broken: loaded.broken, // Rohtext unlesbarer Daten, solange nichts wiederhergestellt ist
+  stale: false, // neuer Stand aus anderem Tab geladen, Anzeige folgt nach der laufenden Eingabe
 };
 const $ = (s) => document.querySelector(s);
 const main = $('#main');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const monthLabel = (key) => { const { y, m } = parseYm(key); return `${MONTHS[m]} ${y}`; };
 const qualShort = (p) => (p.qual === 'AZ' ? 'Azubi' : p.qual) + (p.lead ? ' · SL' : '') + (p.pa ? ' · PA' : '');
+const dateDe = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString('de-DE');
 const personById = (id) => state.people.find((p) => p.id === id);
 
 function toast(msg) {
@@ -37,27 +41,50 @@ function toast(msg) {
 
 function persist() {
   state.changedAt = Date.now();
-  Data.save(state);
+  try {
+    Data.save(state);
+  } catch (e) {
+    console.error(e);
+    toast('Speichern fehlgeschlagen. Bitte sofort eine Sicherung herunterladen.');
+  }
   renderBackupChip();
 }
 
+// Hat ein anderer Tab gespeichert, dessen Stand übernehmen, bevor hier weitergearbeitet wird
+function syncTabs() {
+  if (!Data.changedElsewhere()) return;
+  const l = Data.load();
+  state = l.state;
+  ui.broken = l.broken;
+  ui.undo = [];
+  if ($('#dialog').open || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) ui.stale = true;
+  else render();
+  toast('Änderungen aus einem anderen Fenster übernommen.');
+}
+
 function ensurePlan(key) {
-  if (!state.plans[key]) state.plans[key] = { cells: {}, status: 'draft', log: [], version: 1 };
+  if (!state.plans[key]) state.plans[key] = { cells: {}, manual: {}, status: 'draft', log: [], version: 1 };
   return state.plans[key];
 }
 
 function snapshot(label) {
-  const key = ui.month;
-  const plan = state.plans[key];
-  ui.undo.push({ key, label, cells: JSON.stringify(plan ? plan.cells : {}), absences: JSON.stringify(state.absences) });
-  if (ui.undo.length > 60) ui.undo.shift();
+  const plans = {};
+  Object.entries(state.plans).forEach(([k, p]) => { plans[k] = { cells: p.cells, manual: p.manual }; });
+  ui.undo.push({ key: ui.month, label, data: JSON.stringify({ plans, absences: state.absences }) });
+  if (ui.undo.length > 30) ui.undo.shift();
 }
 
 function undo() {
   const u = ui.undo.pop();
   if (!u) { toast('Nichts zum Rückgängigmachen.'); return; }
-  ensurePlan(u.key).cells = JSON.parse(u.cells);
-  state.absences = JSON.parse(u.absences);
+  const old = JSON.parse(u.data);
+  Object.entries(state.plans).forEach(([k, p]) => {
+    const o = old.plans[k] || { cells: {}, manual: {} };
+    if (JSON.stringify(p.cells) !== JSON.stringify(o.cells)) logChange(p, 'Rückgängig: ' + u.label);
+    p.cells = o.cells;
+    p.manual = o.manual;
+  });
+  state.absences = old.absences;
   ui.month = u.key;
   persist();
   render();
@@ -78,29 +105,66 @@ function logChange(plan, txt) {
   if (plan.status === 'released') plan.log.push({ t: Date.now(), txt });
 }
 
-function setCell(pid, d, code, skipSnap) {
-  const key = ui.month;
+const isManual = (key, pid, d) => !!state.plans[key]?.manual?.[pid]?.[d];
+function setManual(key, pid, d, on) {
+  const m = ensurePlan(key).manual;
+  if (on) (m[pid] = m[pid] || {})[d] = 1;
+  else if (m[pid]) delete m[pid][d];
+}
+
+function writeCell(key, pid, d, code) {
   const plan = ensurePlan(key);
-  const D = monthDays(key).length;
-  const row = plan.cells[pid] || (plan.cells[pid] = new Array(D).fill(''));
+  const row = plan.cells[pid] || (plan.cells[pid] = new Array(monthDays(key).length).fill(''));
   const old = row[d - 1] || '';
   if (old === code) return;
-  if (!skipSnap) snapshot('Dienst geändert');
   row[d - 1] = code;
   logChange(plan, `${personById(pid)?.label} · ${d}.: ${codeName(old)} → ${codeName(code)}`);
 }
 
-// Abwesenheit für einen Tag setzen (oder entfernen, type = null)
-function setAbsDay(pid, iso, type) {
+// Dienst von Hand setzen: bleibt bei einem neuen Vorschlag erhalten
+function setCell(pid, d, code, skipSnap) {
+  const key = ui.month;
+  if ((getCells(state, key, pid)[d - 1] || '') === code && isManual(key, pid, d)) return;
+  if (!skipSnap) snapshot('Dienst geändert');
+  writeCell(key, pid, d, code);
+  setManual(key, pid, d, true);
+}
+
+// Abwesenheit für einen Zeitraum setzen (type = null entfernt sie). Vorhandene Einträge werden an den
+// überlappenden Tagen ersetzt, Dienste an gesperrten Tagen frei gemacht. Liefert die Zahl freier Dienste.
+function setAbs(pid, from, to, type) {
   const out = [];
   state.absences.forEach((a) => {
-    if (a.personId !== pid || a.from > iso || a.to < iso) { out.push(a); return; }
-    const dt = (s, n) => { const x = new Date(s + 'T12:00:00'); x.setDate(x.getDate() + n); return x.toISOString().slice(0, 10); };
-    if (a.from < iso) out.push({ ...a, id: Data.newId(state, 'a'), to: dt(iso, -1) });
-    if (a.to > iso) out.push({ ...a, id: Data.newId(state, 'a'), from: dt(iso, 1) });
+    if (a.personId !== pid || a.from > to || a.to < from) { out.push(a); return; }
+    if (a.from < from) out.push({ ...a, id: Data.newId(state, 'a'), to: Data.addDays(from, -1) });
+    if (a.to > to) out.push({ ...a, id: Data.newId(state, 'a'), from: Data.addDays(to, 1) });
   });
-  if (type) out.push({ id: Data.newId(state, 'a'), personId: pid, type, from: iso, to: iso });
+  if (type) out.push({ id: Data.newId(state, 'a'), personId: pid, type, from, to });
   state.absences = out;
+  return type && type !== 'W' ? clearShifts(pid, from, to) : 0;
+}
+
+function clearShifts(pid, from, to) {
+  let n = 0;
+  Object.keys(state.plans).forEach((key) => getCells(state, key, pid).forEach((c, i) => {
+    const iso = `${key}-${Data.pad(i + 1)}`;
+    if (iso < from || iso > to) return;
+    if (c) { writeCell(key, pid, i + 1, ''); n++; }
+    setManual(key, pid, i + 1, false);
+  }));
+  return n;
+}
+const absToast = (type, n) => {
+  if (n) toast(`${ABS_TYPES[type].name} eingetragen. ${n === 1 ? '1 Dienst ist' : n + ' Dienste sind'} jetzt frei, bitte Besetzung prüfen.`);
+};
+
+function toggleAbs(type) {
+  const { pid, d } = ui.sel;
+  const iso = `${ui.month}-${Data.pad(d)}`;
+  const cur = (absenceMap(state, ui.month)[pid] || {})[d];
+  const next = cur === type ? null : type;
+  snapshot('Abwesenheit');
+  absToast(next, setAbs(pid, iso, iso, next));
 }
 
 // ---------------- Kopfzeile ----------------
@@ -116,13 +180,43 @@ function renderBackupChip() {
   else { chip.className = 'backup-chip'; chip.textContent = days === 0 ? 'Heute gesichert' : `Gesichert vor ${days} Tag${days === 1 ? '' : 'en'}`; }
 }
 
+// Nach dem Neuzeichnen soll der Plan dort stehen bleiben, wo er war
+function gridPos() {
+  const g = $('#gridScroll');
+  return g && { month: ui.shownMonth, left: g.scrollLeft, top: g.scrollTop };
+}
+
 function render() {
+  ui.stale = false;
+  const pos = gridPos();
   document.querySelectorAll('#tabs a').forEach((a) => a.classList.toggle('active', a.dataset.view === ui.view));
   renderBackupChip();
+  if (ui.broken) { main.innerHTML = viewBroken(); return; }
   if (!state.people.length && ['plan', 'neu', 'excel'].includes(ui.view)) { main.innerHTML = viewWelcome(); return; }
   const v = { plan: viewPlan, neu: viewNeu, team: viewTeam, regeln: viewRegeln, excel: viewExcel, daten: viewDaten }[ui.view] || viewPlan;
   main.innerHTML = v();
-  if (ui.view === 'plan') afterPlanRender();
+  if (ui.view === 'plan') afterPlanRender(pos);
+}
+
+// ---------------- Unlesbare Daten ----------------
+function autoList() {
+  const keys = Data.autoKeys();
+  if (!keys.length) return '<div class="empty">Noch keine Zwischenstände.</div>';
+  return `<div class="stack" style="gap:6px">${keys.map((k) => `<div class="row" style="justify-content:space-between"><span class="small">${new Date(k.slice(Data.AUTO_PREFIX.length)).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' })}</span><button class="btn small" data-act="restoreAuto" data-v="${k}">Wiederherstellen</button></div>`).join('')}</div>`;
+}
+
+function viewBroken() {
+  return `<div class="welcome card">
+    <h1>Gespeicherte Daten sind nicht lesbar</h1>
+    <div class="banner red" style="margin:14px 0">Deine Daten in diesem Browser sind beschädigt. Es wurde nichts gelöscht: Die beschädigten Daten liegen als Kopie bereit.</div>
+    <h3 style="margin-bottom:8px">Automatischen Zwischenstand laden</h3>
+    ${autoList()}
+    <div class="row" style="margin-top:18px">
+      <button class="btn primary" data-act="import">Sicherungsdatei laden</button>
+      <button class="btn" data-act="saveBroken">Beschädigte Daten herunterladen</button>
+      <button class="btn danger" data-act="dropBroken">Leer neu beginnen</button>
+    </div>
+  </div>`;
 }
 
 // ---------------- Willkommen ----------------
@@ -149,13 +243,13 @@ function viewPlan() {
   const res = analyze(state, key);
   ui.res = res;
   const abs = absenceMap(state, key);
-  let people = activePeople(state);
+  let people = activePeople(state, key);
   if (ui.q) people = people.filter((p) => p.label.toLowerCase().includes(ui.q.toLowerCase()));
   if (ui.qual !== 'all') people = people.filter((p) => p.qual === ui.qual);
   const shifts = state.settings.shifts;
   const status = plan?.status === 'released' ? `<span class="chip green">Freigegeben</span>` : `<span class="chip">Entwurf</span>`;
   let wishT = 0, wishOk = 0;
-  activePeople(state).forEach((p) => {
+  activePeople(state, key).forEach((p) => {
     const c = getCells(state, key, p.id);
     Object.entries(abs[p.id] || {}).forEach(([d, t]) => { if (t === 'W') { wishT++; if (!c[d - 1]) wishOk++; } });
   });
@@ -170,14 +264,14 @@ function viewPlan() {
       const shown = c || a[x.d] || '';
       const m = res.marks[p.id + '|' + x.d];
       const sel = ui.sel && ui.sel.pid === p.id && ui.sel.d === x.d;
-      const cls = ['c', x.freeDay ? 'we' : '', m === 'error' ? 'err' : m === 'warn' ? 'warn' : '', sel ? 'sel' : ''].join(' ');
-      return `<td class="${cls}" data-pid="${p.id}" data-d="${x.d}" title="${esc(p.label)}, ${x.d}. ${esc(codeName(shown))}${c && a[x.d] ? ' (' + esc(ABS_TYPES[a[x.d]].name) + ' eingetragen)' : ''}"><i style="${shown ? shiftStyle(shown) : ''}">${esc(shown)}</i></td>`;
+      const cls = ['c', x.freeDay ? 'we' : '', m === 'error' ? 'err' : m === 'warn' ? 'warn' : '', sel ? 'sel' : '', c && a[x.d] ? 'abs' : '', isManual(key, p.id, x.d) ? 'man' : '', employedOn(p, x.iso) ? '' : 'out'].join(' ');
+      return `<td class="${cls}" data-pid="${p.id}" data-d="${x.d}" ${c && a[x.d] ? `data-abs="${a[x.d]}"` : ''} title="${esc(p.label)}, ${x.d}. ${esc(codeName(shown))}${c && a[x.d] ? ' (' + esc(ABS_TYPES[a[x.d]].name) + ' eingetragen)' : ''}${isManual(key, p.id, x.d) ? ' · von Hand gesetzt' : ''}"><i style="${shown ? shiftStyle(shown) : ''}">${esc(shown)}</i></td>`;
     }).join('');
     const scale = (Number(p.hoursWeek) || state.settings.fullTime) / state.settings.fullTime;
     const R = state.settings.rules;
     const bad = (R.hoursOver.on && per.diff > R.hoursOver.value * scale) || (R.hoursUnder.on && per.diff < -R.hoursUnder.value * scale);
     return `<tr><th class="name" scope="row"><b>${esc(p.label)}</b><span>${esc(qualShort(p))}</span></th>${tds}
-      <td class="sum">${fmtH(per.soll)}</td><td class="sum b">${fmtH(per.hours)}</td><td class="sum b ${bad ? 'bad' : ''}">${per.diff > 0 ? '+' : ''}${fmtH(per.diff)}</td><td class="sum b">${per.nights}</td><td class="sum">${per.freeWE}</td></tr>`;
+      <td class="sum">${fmtH(per.soll)}</td><td class="sum b">${fmtH(per.hours)}</td><td class="sum b ${bad ? 'bad' : ''}">${per.diff > 0 ? '+' : ''}${fmtH(per.diff)}</td><td class="sum">${per.saldo > 0 ? '+' : ''}${fmtH(per.saldo)}</td><td class="sum b">${per.nights}</td><td class="sum">${per.freeWE}</td></tr>`;
   }).join('');
   const foot = shifts.map((sh) => {
     const cells = res.cov[sh.code].map((st, i) => {
@@ -185,7 +279,7 @@ function viewPlan() {
       const cls = short ? (state.settings.coverage.hard ? 'shortH' : 'short') : '';
       return `<td class="${cls} ${ui.sel && ui.sel.d === i + 1 ? 'selday' : ''}" title="${sh.name}: ${st.n} von ${st.need} · Fachkräfte ${st.pfk}/${st.needPfk}${st.noLead ? ' · keine Schichtleitung' : ''}">${st.n}</td>`;
     }).join('');
-    return `<tr><td class="name">Besetzt ${esc(sh.name)}</td>${cells}<td colspan="5"></td></tr>`;
+    return `<tr><td class="name">Besetzt ${esc(sh.name)}</td>${cells}<td colspan="6"></td></tr>`;
   }).join('');
 
   const legend = shifts.map((s) => `<span style="${shiftStyle(s.code)}"><b>${s.code}</b> ${esc(s.name)} ${s.start}–${s.end}</span>`).join('')
@@ -222,12 +316,12 @@ function viewPlan() {
             ${[['all', 'Alle'], ['PFK', 'PFK'], ['PHK', 'PHK'], ['AZ', 'Azubi']].map(([v, l]) => `<button class="${ui.qual === v ? 'on' : ''}" data-act="qual" data-v="${v}">${l}</button>`).join('')}
           </div>
         </div>
-        <div class="small muted">Feld anklicken, dann Dienst wählen – oder direkt <b>F</b>, <b>S</b>, <b>N</b>, <b>U</b>, <b>W</b> tippen, <b>Entf</b> = frei, Pfeiltasten bewegen</div>
+        <div class="small muted">Feld anklicken, dann Dienst wählen – oder direkt <b>F</b>, <b>S</b>, <b>N</b>, <b>U</b>, <b>W</b> tippen, <b>Entf</b> = frei, Pfeiltasten bewegen. Punkt = von Hand gesetzt</div>
       </div>
       <div class="grid-scroll" id="gridScroll">
         <table class="plan" id="planTable">
-          <thead><tr><th class="name">Kürzel</th>${head}<th class="sumh">Soll h</th><th class="sumh">Plan h</th><th class="sumh">Diff</th><th class="sumh" title="Nachtdienste">N</th><th class="sumh" title="Freie Wochenenden">WE frei</th></tr></thead>
-          <tbody>${rows || `<tr><td colspan="${D + 6}" class="empty">Keine Person passt zum Filter.</td></tr>`}</tbody>
+          <thead><tr><th class="name">Kürzel</th>${head}<th class="sumh">Soll h</th><th class="sumh">Plan h</th><th class="sumh">Diff</th><th class="sumh" title="Stundensaldo am Monatsende: Startwert plus alle geplanten Monate">Saldo</th><th class="sumh" title="Nachtdienste">N</th><th class="sumh" title="Freie Wochenenden">WE frei</th></tr></thead>
+          <tbody>${rows || `<tr><td colspan="${D + 7}" class="empty">Keine Person passt zum Filter.</td></tr>`}</tbody>
           <tfoot>${foot}</tfoot>
         </table>
       </div>
@@ -285,7 +379,8 @@ function viewCellPanel(res) {
     html += `<h2>${esc(p.label)} <span class="small muted">· ${esc(qualShort(p))}</span></h2><div class="muted" style="margin:2px 0 12px">${dayTitle}</div>`;
     html += `<div class="small" style="font-weight:600;margin-bottom:6px">Dienst</div><div class="pick">
       ${shifts.map((s) => `<button style="${shiftStyle(s.code)}" class="${cur === s.code ? 'on' : ''}" data-act="set" data-v="${s.code}" title="Taste ${s.code}">${s.code} ${esc(s.name)}</button>`).join('')}
-      <button class="${!cur ? 'on' : ''}" data-act="set" data-v="" title="Taste Entf">frei</button></div>`;
+      <button class="${!cur ? 'on' : ''}" data-act="set" data-v="" title="Taste Entf">frei</button></div>
+      ${isManual(key, pid, d) ? '<div class="row small muted" style="margin-top:6px;gap:8px">Von Hand gesetzt, bleibt bei einem neuen Vorschlag. <button class="btn small" data-act="unfix">Lösen</button></div>' : ''}`;
     html += `<div class="small" style="font-weight:600;margin:12px 0 6px">Abwesenheit / Wunsch</div><div class="pick">
       ${Object.entries(ABS_TYPES).map(([k, a]) => `<button style="${shiftStyle(k)}" class="${at === k ? 'on' : ''}" data-act="abs" data-v="${k}" title="${a.name}">${k}</button>`).join('')}</div>
       <div class="small muted" style="margin-top:4px">${Object.entries(ABS_TYPES).map(([k, a]) => `${k} = ${a.name}`).join(' · ')}</div>`;
@@ -322,7 +417,9 @@ function candRow(c, d, code, fromPid) {
     ${c.status !== 'bad' ? `<button class="btn small ${c.status === 'ok' ? 'primary' : ''}" data-act="assign" data-pid="${c.person.id}" data-d="${d}" data-v="${code}" data-from="${fromPid || ''}">${fromPid ? 'Tauschen' : 'Einteilen'}</button>` : ''}</div>`;
 }
 
-function afterPlanRender() {
+function afterPlanRender(pos) {
+  if (pos && pos.month === ui.month) { const g = $('#gridScroll'); g.scrollLeft = pos.left; g.scrollTop = pos.top; }
+  ui.shownMonth = ui.month;
   const s = $('#planSearch');
   if (s) s.addEventListener('input', () => { ui.q = s.value; const pos = s.selectionStart; render(); const n = $('#planSearch'); n.focus(); n.setSelectionRange(pos, pos); });
   const sel = document.querySelector('td.c.sel');
@@ -334,7 +431,7 @@ function afterPlanRender() {
 function viewNeu() {
   const key = ui.month;
   const g = state.settings.gen;
-  const people = activePeople(state);
+  const people = activePeople(state, key);
   const { y, m } = parseYm(key);
   const absInMonth = state.absences.filter((a) => a.to >= `${key}-01` && a.from <= `${key}-31`);
   const plan = state.plans[key];
@@ -380,7 +477,7 @@ function viewNeu() {
         <label class="check"><input type="checkbox" data-s="gen.fairNights" ${g.fairNights ? 'checked' : ''}><span><b>Nachtdienste gerecht verteilen</b><br><span class="small muted">nach Stellenanteil, Präferenz und den letzten 2 Monaten</span></span></label>
         <label class="check"><input type="checkbox" data-s="gen.wishes" ${g.wishes ? 'checked' : ''}><span><b>Wunschfrei immer einhalten</b><br><span class="small muted">sonst nur, wenn die Besetzung es zulässt</span></span></label>
         <label class="check"><input type="checkbox" data-s="gen.weekends" ${g.weekends ? 'checked' : ''}><span><b>Freie Wochenenden am Stück (Sa + So)</b><br><span class="small muted">laut Regel mindestens ${state.settings.rules.minFreeWeekends.value} pro Monat</span></span></label>
-        <label class="check"><input type="checkbox" data-s="gen.keep" ${g.keep ? 'checked' : ''}><span><b>Bereits eingetragene Dienste behalten</b><br><span class="small muted">der Vorschlag füllt nur die leeren Felder</span></span></label>
+        <label class="check"><input type="checkbox" data-s="gen.keep" ${g.keep ? 'checked' : ''}><span><b>Von Hand gesetzte Dienste behalten</b><br><span class="small muted">alles andere wird neu verteilt</span></span></label>
         <div style="margin:12px 0 18px"><div style="font-weight:600;margin-bottom:6px">Nachtdienste am Stück</div>
           <div class="seg">${[2, 3].map((n) => `<button class="${Number(g.nightBlock) === n ? 'on' : ''}" data-act="nightBlock" data-v="${n}">${n === 2 ? '2' : '2 bis 3'}</button>`).join('')}</div></div>
         <div class="row"><button class="btn primary" data-act="generate" style="padding:12px 22px">Vorschlag erstellen</button>
@@ -407,8 +504,8 @@ function viewNeu() {
 
 // ---------------- Mitarbeitende ----------------
 function viewTeam() {
-  const all = state.people.filter((p) => !p.archived).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-  const archived = state.people.filter((p) => p.archived);
+  const all = activePeople(state);
+  const archived = state.people.filter((p) => !all.includes(p));
   let list = all;
   if (ui.teamQ) list = list.filter((p) => p.label.toLowerCase().includes(ui.teamQ.toLowerCase()));
   if (!ui.teamSel || !personById(ui.teamSel)) ui.teamSel = all[0]?.id || null;
@@ -423,7 +520,7 @@ function viewTeam() {
       <div class="plist">${items || '<div class="empty">Noch niemand angelegt.</div>'}</div>
       <button class="btn primary" data-act="addPerson" style="width:100%">+ Person anlegen</button>
       <p class="small muted" style="margin:10px 0 0">Mit ▲▼ die Reihenfolge so sortieren wie in eurer Excel-Liste.</p>
-      ${archived.length ? `<details style="margin-top:10px"><summary class="small">Archiv (${archived.length})</summary>${archived.map((p) => `<div class="row small" style="margin-top:6px">${esc(p.label)} <button class="btn small" data-act="unarchive" data-v="${p.id}">Wiederherstellen</button></div>`).join('')}</details>` : ''}
+      ${archived.length ? `<details style="margin-top:10px"><summary class="small">Ausgeschieden (${archived.length})</summary>${archived.map((p) => `<div class="row small" style="margin-top:6px">${esc(p.label)} · bis ${dateDe(p.until)} <button class="btn small" data-act="unarchive" data-v="${p.id}">Wiederherstellen</button></div>`).join('')}</details>` : ''}
     </aside>
     <div class="team-form">${ui.teamSel ? personForm(personById(ui.teamSel)) : '<div class="card empty">Lege links die erste Person an.</div>'}</div>
   </div>`;
@@ -432,20 +529,21 @@ function viewTeam() {
 function personForm(p) {
   const key = ui.month;
   const res = analyze(state, key);
-  const per = res.per[p.id] || { nights: 0, freeWE: 0, diff: 0 };
+  const per = res.per[p.id] || { nights: 0, freeWE: 0, diff: 0, saldo: 0 };
   const shifts = state.settings.shifts;
   const dup = state.people.some((q) => q.id !== p.id && q.label.trim().toLowerCase() === p.label.trim().toLowerCase());
   const myAbs = state.absences.filter((a) => a.personId === p.id).sort((a, b) => a.from.localeCompare(b.from));
   const year = parseYm(key).y;
   const hol = Data.holidays(year);
-  let uDays = 0;
+  const uSet = new Set();
   myAbs.filter((a) => a.type === 'U').forEach((a) => {
     for (let dt = new Date(a.from + 'T12:00:00'); dt <= new Date(a.to + 'T12:00:00'); dt.setDate(dt.getDate() + 1)) {
       const iso = dt.toISOString().slice(0, 10);
       const wd = (dt.getDay() + 6) % 7;
-      if (dt.getFullYear() === year && wd < 5 && !hol[iso]) uDays++;
+      if (dt.getFullYear() === year && wd < 5 && !hol[iso]) uSet.add(iso);
     }
   });
+  const uDays = uSet.size;
   const vac = Number(p.vacationDays) || 0;
   const pref = p.nightPref || 'normal';
   const absRows = myAbs.map((a) => {
@@ -456,7 +554,7 @@ function personForm(p) {
   <div class="row" style="margin-bottom:14px">
     <span class="logo" style="width:auto;min-width:54px;height:54px;padding:0 10px;border-radius:14px;font-size:17px">${esc(p.label || '?')}</span>
     <div><h1>${esc(p.label || 'Ohne Kürzel')}</h1><div class="muted">${esc(QUALS[p.qual])}${p.lead ? ' · Schichtleitung' : ''}${p.pa ? ' · Praxisanleitung' : ''} · ${String(p.hoursWeek).replace('.', ',')} h/Woche</div></div>
-    <div class="row" style="margin-left:auto;gap:8px"><button class="btn" data-act="archive" data-v="${p.id}">Archivieren</button><button class="btn danger" data-act="delPerson" data-v="${p.id}">Löschen</button></div>
+    <div class="row" style="margin-left:auto;gap:8px"><button class="btn" data-act="archive" data-v="${p.id}">Austritt eintragen</button><button class="btn danger" data-act="delPerson" data-v="${p.id}">Löschen</button></div>
   </div>
   <div class="banner green" style="margin-bottom:14px">Kein voller Name in der App: nur ein Kürzel. Wer dahintersteht, weißt nur du. Gründe für Abwesenheiten oder Einschränkungen werden nie gespeichert.</div>
   <div class="grid2">
@@ -470,8 +568,18 @@ function personForm(p) {
       </div>
       <label class="check"><input type="checkbox" data-p="lead" ${p.lead ? 'checked' : ''}>Kann Schichtleitung übernehmen</label>
       <label class="check"><input type="checkbox" data-p="pa" ${p.pa ? 'checked' : ''}>Praxisanleitung</label>
+      <div class="row" style="align-items:flex-end">
+        <label class="field" style="flex:1">Auf der Station ab<input type="date" data-p="from" value="${p.from}"></label>
+        <label class="field" style="flex:1">bis einschließlich<input type="date" data-p="until" value="${p.until}"></label>
+      </div>
+      <p class="small muted" style="margin:0">Leer = ohne Begrenzung. Frühere Pläne bleiben nach dem Austritt unverändert.</p>
+      <div class="row" style="align-items:flex-end">
+        <label class="field" style="flex:1">Stundensaldo<input type="number" step="0.1" data-p="saldoStart" value="${p.saldoStart ?? ''}" placeholder="0"></label>
+        <label class="field" style="flex:1">zu Beginn von (JJJJ-MM)<input type="month" pattern="\\d{4}-\\d{2}" data-p="saldoFrom" value="${p.saldoFrom || ''}"></label>
+      </div>
+      <p class="small muted" style="margin:0">Startwert, z. B. aus dem Firmensystem. Danach rechnet die App über alle fertig geplanten Monate weiter. Fehlende Monate zählen nicht mit.</p>
       <div class="row small muted" style="gap:16px;border-top:1px solid var(--line);padding-top:10px">
-        <span>${monthLabel(key)}: <b style="color:var(--ink)">${per.nights}</b> Nächte</span><span><b style="color:var(--ink)">${per.freeWE}</b> freie Wochenenden</span><span><b style="color:var(--ink)">${per.diff > 0 ? '+' : ''}${fmtH(per.diff)} h</b> zum Soll</span></div>
+        <span>${monthLabel(key)}: <b style="color:var(--ink)">${per.nights}</b> Nächte</span><span><b style="color:var(--ink)">${per.freeWE}</b> freie Wochenenden</span><span><b style="color:var(--ink)">${per.diff > 0 ? '+' : ''}${fmtH(per.diff)} h</b> zum Soll</span><span>Saldo <b style="color:var(--ink)">${per.saldo > 0 ? '+' : ''}${fmtH(per.saldo)} h</b></span></div>
     </section>
     <section class="card stack">
       <h2>Nachtdienste</h2>
@@ -550,6 +658,7 @@ function viewRegeln() {
       <p class="small muted" style="margin:6px 0 10px"><b style="color:var(--red-t)">Muss</b> = roter Fehler, blockiert die Freigabe. <b style="color:var(--amber-t)">Soll</b> = gelber Hinweis.</p>
       <label class="field" style="margin-bottom:6px">Quelle / Stand (z. B. „DV Dienstplanung vom 01.01.2027“)<input type="text" data-s="dvSource" value="${esc(S.dvSource)}" placeholder="noch Beispielwerte"></label>
       ${rules}
+      <label class="check" style="margin-top:10px"><input type="checkbox" data-s="tariffHolidays" ${S.tariffHolidays ? 'checked' : ''}><span><b>Soll bei Samstagsfeiertagen und am 24./31.12. senken</b><br><span class="small muted">TVöD-K § 6.1 Abs. 2 und § 6 Abs. 3. Am 24. und 31.12. nur, wer dort frei hat. Bitte mit eurer Personalabteilung abgleichen.</span></span></label>
     </section>
     <div class="stack" style="gap:16px">
       <section class="card">
@@ -589,7 +698,7 @@ function excelRows(key) {
   const days = monthDays(key);
   const abs = absenceMap(state, key);
   const res = analyze(state, key);
-  return activePeople(state).map((p) => {
+  return activePeople(state, key).map((p) => {
     const cells = getCells(state, key, p.id);
     const a = abs[p.id] || {};
     const codes = days.map((x) => {
@@ -738,6 +847,11 @@ function viewDaten() {
       <p class="small muted" style="margin:0">Mit der Sicherungsdatei kannst du die Daten auch auf ein anderes Gerät übertragen. Die Datei enthält nur Kürzel, keine Namen. Bewahre sie trotzdem sorgfältig auf.</p>
     </section>
     <section class="card stack">
+      <h2>Automatische Zwischenstände</h2>
+      <p class="small muted" style="margin:0">Vor der ersten Änderung eines Tages hebt die App den alten Stand auf, die letzten 7 bleiben. Sie liegen im selben Browser und ersetzen keine Sicherungsdatei.</p>
+      ${autoList()}
+    </section>
+    <section class="card stack">
       <h2>Einstellungen</h2>
       <label class="field">Name der Station (erscheint im Ausdruck und in Excel)<input type="text" data-s="station" value="${esc(S.station)}"></label>
       <div><div class="small" style="font-weight:600;margin-bottom:6px">Kürzel für neue Personen</div>
@@ -752,18 +866,22 @@ function viewDaten() {
     <section class="card stack">
       <h2>Datenschutz</h2>
       <p class="small" style="margin:0;line-height:1.6">Die App speichert nur Kürzel, Dienste und neutrale Abwesenheiten. Keine Diagnosen, keine Gründe, keine Klarnamen. Es werden keine Daten ins Internet übertragen. Auch Kürzel gelten rechtlich als personenbezogen, wenn sie einer Person zugeordnet werden können. Den Einsatz für echte Dienstpläne bitte mit Datenschutzbeauftragtem und Personalrat bzw. Betriebsrat abstimmen.</p>
-      <p class="small muted" style="margin:0">Dienstplaner · Version 1.0 · Feiertage: Sachsen</p>
+      <p class="small muted" style="margin:0">Dienstplaner · Version 1.1 · Feiertage: Sachsen</p>
     </section>
   </div>`;
 }
 
-function downloadBackup() {
-  const blob = new Blob([JSON.stringify({ app: 'dienstplan', v: 1, exportedAt: new Date().toISOString(), state }, null, 1)], { type: 'application/json' });
+function saveFile(text, name) {
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `dienstplan-sicherung-${new Date().toISOString().slice(0, 10)}.json`;
+  a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  a.download = name;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+function downloadBackup() {
+  if (ui.broken) { toast('Die Daten sind beschädigt. Bitte erst einen Stand wiederherstellen.'); return; }
+  saveFile(JSON.stringify({ app: 'dienstplan', v: 1, exportedAt: new Date().toISOString(), state }, null, 1), `dienstplan-sicherung-${Data.todayIso()}.json`);
   localStorage.setItem(Data.BACKUP_KEY, String(Date.now()));
   renderBackupChip();
   if (ui.view === 'daten') render();
@@ -791,7 +909,7 @@ function confirmDialog(title, text, okLabel, fn, danger) {
 
 function absDialog() {
   const key = ui.month;
-  const people = activePeople(state);
+  const people = activePeople(state, key);
   const pre = ui.sel?.pid || people[0]?.id;
   const d0 = ui.sel?.d ? `${key}-${String(ui.sel.d).padStart(2, '0')}` : `${key}-01`;
   openDialog(`<h2 style="margin-bottom:12px">Urlaub / Abwesenheit eintragen</h2>
@@ -805,9 +923,9 @@ function absDialog() {
     const from = fd.get('from'), to = fd.get('to');
     if (!from || !to || to < from) { toast('Bitte ein gültiges Datum wählen (bis ≥ von).'); return false; }
     snapshot('Abwesenheit');
-    state.absences.push({ id: Data.newId(state, 'a'), personId: fd.get('pid'), type: fd.get('type'), from, to });
-    persist(); render();
     toast('Eingetragen.');
+    absToast(fd.get('type'), setAbs(fd.get('pid'), from, to, fd.get('type')));
+    persist(); render();
   });
 }
 
@@ -849,7 +967,7 @@ function addPerson() {
   state.people.push({
     id, label: state.settings.autoLabel === false ? '' : nextLabel(), qual: 'PFK', hoursWeek: state.settings.fullTime, daysWeek: 5,
     lead: false, pa: false, nightPref: 'normal', nightMin: '', nightMax: '', nightMaxConsec: '',
-    allowed: { F: true, S: true, N: true }, fixedOff: [], restrictions: [], vacationDays: 31,
+    allowed: { F: true, S: true, N: true }, fixedOff: [], restrictions: [], vacationDays: 31, from: '', until: '',
     order: Math.max(-1, ...state.people.map((p) => p.order ?? 0)) + 1,
   });
   ui.teamSel = id;
@@ -857,6 +975,21 @@ function addPerson() {
   location.hash = '#team';
   render();
   setTimeout(() => { const i = document.querySelector('[data-p="label"]'); if (i) { i.focus(); i.select(); } }, 30);
+}
+
+// Austritt setzen und spätere Dienste frei machen
+function setUntil(p, until) {
+  p.until = until;
+  const n = until ? clearShifts(p.id, Data.addDays(until, 1), '9999-12-31') : 0;
+  toast(until ? `Austritt am ${dateDe(until)} eingetragen.${n ? ` ${n} spätere Dienste sind jetzt frei.` : ''}` : 'Austritt entfernt.');
+}
+
+// Ersetzt alle Daten. Der bisherige Stand bleibt als Zwischenstand erhalten.
+function replaceState(next) {
+  Data.keepAuto(true);
+  state = next;
+  ui.broken = null; ui.undo = []; ui.sel = null; ui.teamSel = null;
+  persist();
 }
 
 const actions = {
@@ -868,10 +1001,7 @@ const actions = {
   set: (el) => { if (!ui.sel?.pid) return; setCell(ui.sel.pid, ui.sel.d, el.dataset.v); persist(); render(); },
   abs: (el) => {
     if (!ui.sel?.pid) return;
-    const iso = `${ui.month}-${String(ui.sel.d).padStart(2, '0')}`;
-    const cur = (absenceMap(state, ui.month)[ui.sel.pid] || {})[ui.sel.d];
-    snapshot('Abwesenheit');
-    setAbsDay(ui.sel.pid, iso, cur === el.dataset.v ? null : el.dataset.v);
+    toggleAbs(el.dataset.v);
     persist(); render();
   },
   assign: (el) => {
@@ -884,6 +1014,7 @@ const actions = {
     render();
     toast(`${personById(el.dataset.pid).label} eingeteilt.`);
   },
+  unfix: () => { snapshot('Feld gelöst'); setManual(ui.month, ui.sel.pid, ui.sel.d, false); persist(); render(); },
   goto: (el) => {
     const d = Number(el.dataset.d) || null;
     if (!d && !el.dataset.pid) return;
@@ -906,20 +1037,22 @@ const actions = {
       const g = state.settings.gen;
       const out = generate(state, key, { keep: g.keep, nightBlock: g.nightBlock, fairNights: g.fairNights, weekends: g.weekends, wishes: g.wishes });
       const p = ensurePlan(key);
+      if (!g.keep) p.manual = {};
       p.cells = out.cells; p.genAt = Date.now();
       logChange(p, 'Neuer Vorschlag erstellt');
       persist(); render();
       toast(`Vorschlag fertig: ${out.result.errors} Fehler, ${out.result.warns} Hinweise.`);
     };
-    if (has && !state.settings.gen.keep) confirmDialog('Plan ersetzen?', 'Es gibt schon Dienste in diesem Monat. Der Vorschlag ersetzt sie. Mit „Rückgängig“ im Monatsplan kannst du das zurücknehmen.', 'Ersetzen', run);
+    const fixed = state.settings.gen.keep && plan ? Object.values(plan.manual).reduce((n, r) => n + Object.keys(r).length, 0) : 0;
+    if (has) confirmDialog('Plan neu verteilen?', `Es gibt schon Dienste in diesem Monat. ${fixed ? `${fixed} von Hand gesetzte Felder bleiben, der Rest wird neu verteilt.` : 'Der Vorschlag ersetzt sie alle.'} Mit „Rückgängig“ im Monatsplan kannst du das zurücknehmen.`, 'Neu verteilen', run);
     else run();
   },
-  clearPlan: () => confirmDialog('Plan leeren?', `Alle Dienste in ${monthLabel(ui.month)} werden entfernt. Urlaub und Wünsche bleiben.`, 'Leeren', () => { snapshot('Plan geleert'); ensurePlan(ui.month).cells = {}; persist(); render(); }, true),
+  clearPlan: () => confirmDialog('Plan leeren?', `Alle Dienste in ${monthLabel(ui.month)} werden entfernt. Urlaub und Wünsche bleiben.`, 'Leeren', () => { snapshot('Plan geleert'); Object.assign(ensurePlan(ui.month), { cells: {}, manual: {} }); persist(); render(); }, true),
   teamSel: (el) => { ui.teamSel = el.dataset.v; render(); },
   addPerson: () => addPerson(),
   startOwn: () => { location.hash = '#team'; addPerson(); },
   move: (el) => {
-    const list = state.people.filter((p) => !p.archived).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    const list = activePeople(state);
     const i = list.findIndex((p) => p.id === el.dataset.v);
     const j = i + Number(el.dataset.dir);
     if (j < 0 || j >= list.length) return;
@@ -934,19 +1067,32 @@ const actions = {
   addAbs: (el) => {
     const from = $('#absFrom').value, to = $('#absTo').value;
     if (!from || !to || to < from) { toast('Bitte ein gültiges Datum wählen (bis ≥ von).'); return; }
-    state.absences.push({ id: Data.newId(state, 'a'), personId: el.dataset.v, type: $('#absType').value, from, to });
-    persist(); render(); toast('Eingetragen.');
+    const type = $('#absType').value;
+    snapshot('Abwesenheit');
+    toast('Eingetragen.');
+    absToast(type, setAbs(el.dataset.v, from, to, type));
+    persist(); render();
   },
-  delAbs: (el) => { state.absences = state.absences.filter((a) => a.id !== el.dataset.v); persist(); render(); },
-  archive: (el) => { personById(el.dataset.v).archived = true; ui.teamSel = null; persist(); render(); toast('Archiviert. Wiederherstellen unten in der Liste.'); },
-  unarchive: (el) => { personById(el.dataset.v).archived = false; persist(); render(); },
+  delAbs: (el) => { snapshot('Abwesenheit gelöscht'); state.absences = state.absences.filter((a) => a.id !== el.dataset.v); persist(); render(); },
+  archive: (el) => {
+    const p = personById(el.dataset.v);
+    openDialog(`<h2 style="margin-bottom:8px">Austritt von ${esc(p.label)}</h2>
+      <p class="muted" style="line-height:1.5">Frühere Pläne bleiben unverändert. Dienste nach diesem Tag werden frei.</p>
+      <label class="field">Letzter Tag auf der Station<input type="date" name="until" value="${p.until || Data.todayIso()}" required></label>
+      <div class="row" style="justify-content:flex-end;margin-top:18px"><button class="btn" value="cancel" formnovalidate>Abbrechen</button><button class="btn primary" value="ok">Eintragen</button></div>`, (fd) => {
+      snapshot('Austritt');
+      setUntil(p, fd.get('until'));
+      persist(); render();
+    });
+  },
+  unarchive: (el) => { personById(el.dataset.v).until = ''; persist(); render(); },
   delPerson: (el) => {
     const p = personById(el.dataset.v);
-    confirmDialog(`${esc(p.label)} löschen?`, 'Die Person, ihre Abwesenheiten und alle ihre Dienste in allen Monaten werden gelöscht. Wenn sie nur nicht mehr da ist, besser „Archivieren“.', 'Endgültig löschen', () => {
+    confirmDialog(`${esc(p.label)} löschen?`, 'Die Person, ihre Abwesenheiten und alle ihre Dienste in allen Monaten werden gelöscht. Wenn sie nur nicht mehr da ist, besser „Austritt eintragen“.', 'Endgültig löschen', () => {
       state.people = state.people.filter((q) => q.id !== p.id);
       state.absences = state.absences.filter((a) => a.personId !== p.id);
-      Object.values(state.plans).forEach((pl) => { delete pl.cells[p.id]; });
-      ui.teamSel = null; persist(); render();
+      Object.values(state.plans).forEach((pl) => { delete pl.cells[p.id]; delete pl.manual[p.id]; });
+      ui.undo = []; ui.teamSel = null; persist(); render();
     }, true);
   },
   ruleHard: (el) => { state.settings.rules[el.dataset.v].hard = el.dataset.h === '1'; persist(); render(); },
@@ -959,10 +1105,19 @@ const actions = {
   backup: () => downloadBackup(),
   import: () => $('#importFile').click(),
   demo: () => {
-    const go = () => { state = demoState(ui.month); persist(); ui.undo = []; ui.sel = null; location.hash = '#neu'; render(); toast('Beispieldaten geladen. Jetzt „Vorschlag erstellen“ antippen.'); };
+    const go = () => { replaceState(demoState(ui.month)); location.hash = '#neu'; render(); toast('Beispieldaten geladen. Jetzt „Vorschlag erstellen“ antippen.'); };
     if (state.people.length) confirmDialog('Beispieldaten laden?', 'Deine aktuellen Daten werden ersetzt. Vorher eine Sicherung speichern.', 'Ersetzen', go, true); else go();
   },
-  reset: () => confirmDialog('Alle Daten löschen?', 'Alle Mitarbeitenden, Abwesenheiten, Pläne und Einstellungen werden gelöscht.', 'Alles löschen', () => { state = Data.emptyState(); persist(); ui.undo = []; ui.sel = null; render(); }, true),
+  reset: () => confirmDialog('Alle Daten löschen?', 'Alle Mitarbeitenden, Abwesenheiten, Pläne, Einstellungen und automatischen Zwischenstände werden gelöscht.', 'Alles löschen', () => { state = Data.emptyState(); persist(); Data.clearCopies(); ui.undo = []; ui.sel = null; render(); }, true),
+  restoreAuto: (el) => {
+    const go = () => {
+      try { replaceState(Data.parseState(localStorage.getItem(el.dataset.v))); } catch (e) { console.error(e); toast('Dieser Zwischenstand ist nicht lesbar.'); return; }
+      render(); toast('Zwischenstand wiederhergestellt.');
+    };
+    if (state.people.length) confirmDialog('Zwischenstand laden?', 'Er ersetzt die aktuellen Daten. Der jetzige Stand bleibt als weiterer Zwischenstand erhalten.', 'Wiederherstellen', go); else go();
+  },
+  saveBroken: () => saveFile(ui.broken, `dienstplan-beschaedigt-${Data.todayIso()}.json`),
+  dropBroken: () => confirmDialog('Leer neu beginnen?', 'Die beschädigte Kopie bleibt im Browser liegen, die App startet ohne Daten.', 'Leer beginnen', () => { replaceState(Data.emptyState()); render(); }, true),
 };
 
 document.addEventListener('click', (e) => {
@@ -987,8 +1142,11 @@ document.addEventListener('change', (e) => {
   if (el.dataset.p) {
     const p = personById(ui.teamSel);
     if (!p) return;
-    if (el.dataset.p === 'label') p.label = String(val).trim().slice(0, 8);
+    if (el.dataset.p === 'until') { snapshot('Austritt'); setUntil(p, val); }
+    else if (el.dataset.p === 'saldoFrom' && val && !/^\d{4}-(0[1-9]|1[0-2])$/.test(val)) toast('Bitte als JJJJ-MM eingeben, z. B. 2027-01.');
+    else if (el.dataset.p === 'label') p.label = String(val).trim().slice(0, 8);
     else p[el.dataset.p] = val;
+    if (el.dataset.p === 'saldoStart' && !p.saldoFrom) p.saldoFrom = ui.month;
     if (el.dataset.p === 'qual' && val === 'AZ') { p.allowed.N = false; p.nightPref = 'none'; }
     persist(); render(); return;
   }
@@ -1021,7 +1179,7 @@ document.addEventListener('keydown', (e) => {
   if (ui.view !== 'plan' || !ui.sel?.pid || $('#dialog').open) return;
   if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
   const k = e.key.toUpperCase();
-  const people = activePeople(state).filter((p) => (!ui.q || p.label.toLowerCase().includes(ui.q.toLowerCase())) && (ui.qual === 'all' || p.qual === ui.qual));
+  const people = activePeople(state, ui.month).filter((p) => (!ui.q || p.label.toLowerCase().includes(ui.q.toLowerCase())) && (ui.qual === 'all' || p.qual === ui.qual));
   const D = monthDays(ui.month).length;
   const move = (dp, dd) => {
     const i = people.findIndex((p) => p.id === ui.sel.pid);
@@ -1034,10 +1192,7 @@ document.addEventListener('keydown', (e) => {
   if (k === 'DELETE' || k === 'BACKSPACE' || k === '-' || k === '0') { e.preventDefault(); setCell(ui.sel.pid, ui.sel.d, ''); persist(); render(); return; }
   if (k === 'U' || k === 'W') {
     e.preventDefault();
-    const iso = `${ui.month}-${String(ui.sel.d).padStart(2, '0')}`;
-    const cur = (absenceMap(state, ui.month)[ui.sel.pid] || {})[ui.sel.d];
-    snapshot('Abwesenheit');
-    setAbsDay(ui.sel.pid, iso, cur === k ? null : k);
+    toggleAbs(k);
     persist(); move(0, 1); return;
   }
   if (e.key === 'ArrowRight') { e.preventDefault(); move(0, 1); }
@@ -1054,7 +1209,8 @@ $('#importFile').addEventListener('change', async (e) => {
   try {
     const obj = JSON.parse(await file.text());
     if (obj.app !== 'dienstplan' || !obj.state) throw new Error('falsches Format');
-    const go = () => { state = Data.migrate(obj.state); persist(); localStorage.setItem(Data.BACKUP_KEY, String(Date.now())); ui.undo = []; ui.sel = null; render(); toast('Sicherung geladen.'); };
+    const next = Data.migrate(obj.state);
+    const go = () => { replaceState(next); localStorage.setItem(Data.BACKUP_KEY, String(Date.now())); render(); toast('Sicherung geladen.'); };
     if (state.people.length) confirmDialog('Sicherung laden?', `Die Daten aus „${esc(file.name)}“ ersetzen die aktuellen Daten.`, 'Laden', go, true); else go();
   } catch (err) {
     toast('Diese Datei ist keine Dienstplaner-Sicherung.');
@@ -1068,6 +1224,11 @@ function route() {
   window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', route);
+window.addEventListener('storage', (e) => { if (e.key === Data.STORAGE_KEY || e.key === null) syncTabs(); });
+window.addEventListener('focus', syncTabs);
+window.addEventListener('pageshow', syncTabs);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) syncTabs(); });
+document.addEventListener('focusout', () => setTimeout(() => { if (ui.stale && !$('#dialog').open && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) render(); }));
 window.addEventListener('beforeprint', () => { $('#printTitle').textContent = `Dienstplan ${monthLabel(ui.month)} – ${state.settings.station}`; });
 route();
 

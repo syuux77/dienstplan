@@ -7,7 +7,7 @@ const t0 = Date.now();
 const r = generate(st, key, { keep: false, nightBlock: 3, fairNights: true, weekends: true, wishes: true });
 console.log('ms', Date.now() - t0, 'errors', r.result.errors, 'warns', r.result.warns, 'fullDays', r.result.fullDays);
 const people = activePeople(st);
-people.forEach(p => { const pr = r.result.per[p.id]; console.log(p.label.padEnd(8), r.cells[p.id].map(c => c || '.').join(''), 'tgt', r.target[p.id], 'sh', pr.shifts, 'diff', pr.diff.toFixed(1), 'N', pr.nights, 'WE', pr.freeWE); });
+people.forEach(p => { const pr = r.result.per[p.id]; console.log(p.label.padEnd(8), r.cells[p.id].map(c => c || '.').join(''), 'sh', pr.shifts, 'diff', pr.diff.toFixed(1), 'N', pr.nights, 'WE', pr.freeWE); });
 const by = {}; r.result.issues.forEach(i => { by[i.rule] = (by[i.rule] || 0) + 1; });
 console.log(by);
 r.result.issues.slice(0, 25).forEach(i => console.log(i.sev, i.who, i.dayLabel, i.msg));
