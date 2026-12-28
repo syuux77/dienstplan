@@ -1,5 +1,5 @@
 // Prüf-Engine: prüft einen Monatsplan gegen Gesetz, Tarif, Dienstvereinbarung und Profile
-import { monthDays, parseYm, shiftYm, toMin, shiftHours, fmtH, ABS_TYPES, weekdayIdx, daysInMonth } from './data.js';
+import { monthDays, parseYm, shiftYm, toMin, shiftHours, fmtH, ABS_TYPES, weekdayIdx, daysInMonth, todayIso } from './data.js';
 
 export const isWork = (c) => !!c && !ABS_TYPES[c];
 
@@ -14,8 +14,12 @@ export function shiftMap(settings) {
   return m;
 }
 
-export function activePeople(state) {
-  return state.people.filter((p) => !p.archived).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+export const employedOn = (p, iso) => (!p.from || iso >= p.from) && (!p.until || iso <= p.until);
+
+// Mit key: alle, die in diesem Monat (mindestens teilweise) beschäftigt sind. Ohne key: alle, die noch da sind.
+export function activePeople(state, key) {
+  const here = (p) => (key ? (!p.from || p.from <= `${key}-31`) && (!p.until || p.until >= `${key}-01`) : !p.until || p.until >= todayIso());
+  return state.people.filter(here).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 }
 
 // Abwesenheiten eines Monats: {pid: {day: type}}
@@ -57,9 +61,69 @@ export function prevTail(state, key, pid, len = 8) {
   return out;
 }
 
-export function sollHours(person, days) {
-  const workdays = days.filter((x) => !x.freeDay).length;
-  return (Number(person.hoursWeek) || 0) / 5 * workdays;
+// Erste Tage des Folgemonats, falls dort schon geplant ist
+export function nextHead(state, key, pid, len = 8) {
+  const plan = state.plans[shiftYm(key, 1)];
+  const row = plan && plan.cells && plan.cells[pid];
+  return row ? row.slice(0, len).map((c) => c || '') : [];
+}
+
+const fifth = (p) => (Number(p.hoursWeek) || 0) / 5;
+const isChristmasEve = (x) => /-12-(24|31)$/.test(x.iso) && x.wd !== 6;
+// Abwesenheit, für die an diesem Tag Stunden gutgeschrieben werden
+const credited = (x, type) => !!type && ABS_TYPES[type].credit && !x.freeDay;
+export const blocksShift = (type) => !!type && type !== 'W' && type !== 'FA';
+
+// Monatssoll nach Mo–Fr ohne Feiertage. Mit tariffHolidays zusätzlich TVöD-K § 6.1 Abs. 2 (Feiertag am Samstag)
+// und § 6 Abs. 3 (24./31.12. von Mo–Sa, wenn die Person dort dienstplanmäßig frei hat).
+export function sollHours(person, days, S, cells = [], abs = {}) {
+  let units = 0;
+  days.forEach((x) => {
+    if (!employedOn(person, x.iso)) return;
+    if (!x.freeDay) units++;
+    if (!S.tariffHolidays) return;
+    if (x.holiday && x.wd === 5) units--;
+    if (isChristmasEve(x) && !isWork(cells[x.d - 1]) && !credited(x, abs[x.d])) units--;
+  });
+  return fifth(person) * units;
+}
+
+// Geplante Stunden inklusive Gutschrift für Urlaub, Fortbildung usw.
+export function planHours(person, days, SM, cells, abs = {}) {
+  let h = 0;
+  days.forEach((x) => {
+    const sh = SM[cells[x.d - 1]];
+    if (sh) h += sh.hours;
+    else if (credited(x, abs[x.d]) && employedOn(person, x.iso)) h += fifth(person);
+  });
+  return h;
+}
+
+// Zählt ein Monat für den Saldo? Nur, wenn er im Wesentlichen fertig geplant ist (sonst entstehen Schein-Minusstunden)
+function isPlanned(plan, key) {
+  const rows = Object.values((plan && plan.cells) || {}).filter((r) => r.some(Boolean));
+  if (!rows.length) return false;
+  const filled = rows.reduce((n, r) => n + r.filter(Boolean).length, 0);
+  return filled >= 0.4 * rows.length * monthDays(key).filter((x) => !x.freeDay).length;
+}
+
+// Stundensaldo je Person zu Monatsbeginn: Startwert plus alle geplanten Monate seitdem
+export function carryOver(state, key) {
+  const SM = shiftMap(state.settings);
+  const out = {};
+  state.people.forEach((p) => { out[p.id] = p.saldoFrom && p.saldoFrom > key ? 0 : Number(p.saldoStart) || 0; });
+  Object.keys(state.plans).filter((k) => k < key && isPlanned(state.plans[k], k)).forEach((k) => {
+    const days = monthDays(k);
+    const abs = absenceMap(state, k);
+    activePeople(state, k).forEach((p) => {
+      if (p.saldoFrom && k < p.saldoFrom) return;
+      const cells = getCells(state, k, p.id);
+      if (!cells.some(Boolean)) return;
+      const a = abs[p.id] || {};
+      out[p.id] += planHours(p, days, SM, cells, a) - sollHours(p, days, state.settings, cells, a);
+    });
+  });
+  return out;
 }
 
 function lbl(p) { return p.label || '?'; }
@@ -69,8 +133,9 @@ export function analyze(state, key, override) {
   const SM = shiftMap(S);
   const days = monthDays(key);
   const D = days.length;
-  const people = activePeople(state);
+  const people = activePeople(state, key);
   const abs = absenceMap(state, key);
+  const carry = carryOver(state, key);
   const R = S.rules;
   const issues = [];
   const marks = {};
@@ -92,7 +157,10 @@ export function analyze(state, key, override) {
     const cells = cellsOf(p.id);
     const tail = prevTail(state, key, p.id);
     const T = tail.length;
-    const seq = tail.concat(cells); // index T+d-1 = Tag d
+    const seq = tail.concat(cells, nextHead(state, key, p.id)); // index T+d-1 = Tag d, danach Folgemonat
+    // Verstöße, die erst im Folgemonat sichtbar werden, am letzten Tag dieses Monats melden
+    const at = (d) => Math.min(d, D);
+    const nx = (d) => (d > D ? ` (am ${d - D}. des Folgemonats)` : '');
     const a = abs[p.id] || {};
     const jug = p.restrictions.includes('jarbschg');
     const minRest = jug ? 12 : S.minRest;
@@ -103,10 +171,11 @@ export function analyze(state, key, override) {
       if (!c) continue;
       const sh = SM[c];
       if (!sh) continue;
-      const at = a[d];
-      if (at === 'W') add('warn', p, d, 'Wunschfrei wird nicht erfüllt.', 'Wunsch', 'wish');
-      else if (at === 'FA') add('warn', p, d, 'Freizeitausgleich eingetragen, trotzdem Dienst.', 'Abwesenheit', 'abs');
-      else if (at) add('error', p, d, `${ABS_TYPES[at].name} eingetragen, trotzdem Dienst.`, 'Abwesenheit', 'abs');
+      const ab = a[d];
+      if (!employedOn(p, days[d - 1].iso)) add('error', p, d, 'Zu diesem Zeitpunkt nicht auf der Station (Eintritt/Austritt).', 'Profil', 'employed');
+      if (ab === 'W') add('warn', p, d, 'Wunschfrei wird nicht erfüllt.', 'Wunsch', 'wish');
+      else if (ab === 'FA') add('warn', p, d, 'Freizeitausgleich eingetragen, trotzdem Dienst.', 'Abwesenheit', 'abs');
+      else if (ab) add('error', p, d, `${ABS_TYPES[ab].name} eingetragen, trotzdem Dienst.`, 'Abwesenheit', 'abs');
       if (p.allowed && p.allowed[c] === false) add('error', p, d, `${sh.name}dienst ist für diese Person nicht vorgesehen.`, 'Profil', 'allowed');
       else if (c === 'N' && p.nightPref === 'none') add('error', p, d, 'Laut Profil keine Nachtdienste.', 'Profil', 'allowed');
       const endClock = sh.endAbs % 1440;
@@ -117,13 +186,13 @@ export function analyze(state, key, override) {
     }
 
     // Ruhezeit zwischen zwei Diensten (inkl. Vormonat)
-    for (let i = Math.max(1, T); i < seq.length; i++) {
+    for (let i = Math.max(1, T); i < Math.min(seq.length, T + D + 1); i++) {
       const prev = SM[seq[i - 1]], cur = SM[seq[i]];
       if (!prev || !cur) continue;
       const rest = (1440 + cur.startMin - prev.endAbs) / 60;
       if (rest < minRest) {
         const d = i - T + 1;
-        add('error', p, d, `${prev.name} → ${cur.name}: nur ${fmtH(Math.max(0, rest))} h Ruhezeit (mind. ${minRest} h).`, jug ? 'Jugendarbeitsschutzgesetz § 13' : 'Arbeitszeitgesetz § 5', 'rest');
+        add('error', p, at(d), `${prev.name} → ${cur.name}${nx(d)}: nur ${fmtH(Math.max(0, rest))} h Ruhezeit (mind. ${minRest} h).`, jug ? 'Jugendarbeitsschutzgesetz § 13' : 'Arbeitszeitgesetz § 5', 'rest');
       }
     }
 
@@ -135,9 +204,10 @@ export function analyze(state, key, override) {
       for (let i = 0; i < seq.length; i++) {
         run = seq[i] === 'N' ? run + 1 : 0;
         const d = i - T + 1;
+        if (d > D && run <= d - D) break; // Folge beginnt erst im Folgemonat
         if (run > maxN && d >= 1) {
-          if (run === maxN + 1 || d === 1) add(sev(R.maxNightsConsec.hard || !!personMaxN), p, d, `${run}. Nachtdienst in Folge – erlaubt sind höchstens ${maxN}.`, personMaxN && personMaxN < R.maxNightsConsec.value ? 'Profil' : 'Dienstvereinbarung', 'nightsConsec');
-          else mark(p.id, d, sev(R.maxNightsConsec.hard));
+          if (run === maxN + 1 || d === 1) add(sev(R.maxNightsConsec.hard || !!personMaxN), p, at(d), `${run}. Nachtdienst in Folge${nx(d)} – erlaubt sind höchstens ${maxN}.`, personMaxN && personMaxN < R.maxNightsConsec.value ? 'Profil' : 'Dienstvereinbarung', 'nightsConsec');
+          else mark(p.id, at(d), sev(R.maxNightsConsec.hard));
         }
       }
     }
@@ -145,14 +215,14 @@ export function analyze(state, key, override) {
     // Freie Tage nach Nachtdiensten
     if (R.minOffAfterNights.on) {
       const need = R.minOffAfterNights.value;
-      for (let i = 1; i < seq.length; i++) {
+      for (let i = 1; i < Math.min(seq.length, T + D + 1); i++) {
         if (seq[i - 1] === 'N' && seq[i] !== 'N') {
           let free = 0;
           let j = i;
           while (j < seq.length && !SM[seq[j]] && free < need) { free++; j++; }
           if (free < need && j < seq.length && SM[seq[j]]) {
             const d = j - T + 1;
-            if (d >= 1 && free > 0) add(sev(R.minOffAfterNights.hard), p, d, `Nach Nachtdiensten nur ${free} freie${free === 1 ? 'r' : ''} Tag${free === 1 ? '' : 'e'} – vorgesehen sind ${need}.`, 'Dienstvereinbarung', 'offAfterN');
+            if (d >= 1 && free > 0) add(sev(R.minOffAfterNights.hard), p, at(d), `Nach Nachtdiensten nur ${free} freie${free === 1 ? 'r' : ''} Tag${free === 1 ? '' : 'e'}${nx(d)} – vorgesehen sind ${need}.`, 'Dienstvereinbarung', 'offAfterN');
           }
         }
       }
@@ -165,18 +235,16 @@ export function analyze(state, key, override) {
       for (let i = 0; i < seq.length; i++) {
         run = SM[seq[i]] ? run + 1 : 0;
         const d = i - T + 1;
-        if (run === lim + 1 && d >= 1) add(sev(R.maxWorkConsec.hard || jug), p, d, `${run}. Arbeitstag am Stück – höchstens ${lim} vorgesehen.`, jug ? 'Jugendarbeitsschutzgesetz' : 'Dienstvereinbarung', 'workConsec');
+        if (d > D && run <= d - D) break;
+        if (run === lim + 1 && d >= 1) add(sev(R.maxWorkConsec.hard || jug), p, at(d), `${run}. Arbeitstag am Stück${nx(d)} – höchstens ${lim} vorgesehen.`, jug ? 'Jugendarbeitsschutzgesetz' : 'Dienstvereinbarung', 'workConsec');
       }
     }
 
     // Kennzahlen
-    let hours = 0, nights = 0, shifts = 0;
-    for (let d = 1; d <= D; d++) {
-      const c = cells[d - 1];
-      if (SM[c]) { hours += SM[c].hours; shifts++; if (c === 'N') nights++; }
-      else if (a[d] && ABS_TYPES[a[d]].credit && !days[d - 1].freeDay) hours += (Number(p.hoursWeek) || 0) / 5;
-    }
-    const soll = sollHours(p, days);
+    const nights = cells.filter((c) => c === 'N').length;
+    const shifts = cells.filter((c) => SM[c]).length;
+    const hours = planHours(p, days, SM, cells, a);
+    const soll = sollHours(p, days, S, cells, a);
     const diff = hours - soll;
     let freeWE = 0, totalWE = 0;
     for (let d = 1; d < D; d++) {
@@ -186,7 +254,7 @@ export function analyze(state, key, override) {
       }
     }
     const wishes = Object.values(a).filter((t) => t === 'W').length;
-    per[p.id] = { hours, soll, diff, nights, shifts, freeWE, totalWE, wishes };
+    per[p.id] = { hours, soll, diff, carry: carry[p.id], saldo: carry[p.id] + diff, nights, shifts, freeWE, totalWE, wishes };
 
     const scale = (Number(p.hoursWeek) || S.fullTime) / S.fullTime;
     if (R.hoursOver.on && diff > R.hoursOver.value * scale) add(sev(R.hoursOver.hard), p, null, `${fmtH(diff)} h über Soll – Grenze +${fmtH(R.hoursOver.value * scale)} h.`, 'Dienstvereinbarung', 'hours');
@@ -218,7 +286,7 @@ export function analyze(state, key, override) {
     S.shifts.forEach((sh) => {
       let n = 0, pfk = 0, lead = 0, az = 0;
       people.forEach((p) => {
-        if (cellsOf(p.id)[d - 1] !== sh.code) return;
+        if (cellsOf(p.id)[d - 1] !== sh.code || blocksShift((abs[p.id] || {})[d])) return;
         if (p.qual === 'AZ') { az++; if (C.azubiNotCounted) return; }
         n++;
         if (p.qual === 'PFK') pfk++;
@@ -244,7 +312,8 @@ export function analyze(state, key, override) {
 
 // Wer kann an Tag d den Dienst code übernehmen? Bewertet jede freie Person.
 export function candidates(state, key, d, code, excludePid) {
-  const people = activePeople(state);
+  const iso = monthDays(key)[d - 1].iso;
+  const people = activePeople(state, key).filter((p) => employedOn(p, iso));
   const abs = absenceMap(state, key);
   const base = analyze(state, key);
   const out = [];
@@ -253,7 +322,7 @@ export function candidates(state, key, d, code, excludePid) {
     const cells = getCells(state, key, p.id);
     if (cells[d - 1]) return;
     const at = (abs[p.id] || {})[d];
-    if (at && at !== 'W' && at !== 'FA') return;
+    if (blocksShift(at)) return;
     const override = { [p.id]: cells.slice() };
     override[p.id][d - 1] = code;
     if (excludePid) {

@@ -34,6 +34,8 @@ Im Repository liegen **keine Plandaten**, nur der Programmcode. Neue App-Version
 ## Verlauf
 - 29.11.2026: Version 1.0 – Monatsplan mit Live-Prüfung, Vorschlag, Mitarbeitende, Regeln, Excel (Kopieren/.xlsx), Druck, Sicherung
 
+- 28.12.2026: Version 1.1 – Fehlerbehebungen: Ein-/Austrittsdatum statt Archiv, automatische Zwischenstände, Schutz bei beschädigten Daten und mehreren Tabs, Prüfung gegen den Folgemonat, Stundensaldo über Monate, Soll bei Samstagsfeiertagen und am 24./31.12., Neuverteilen mit Erhalt der von Hand gesetzten Dienste
+
 ## Nächste Schritte
 - Echte Dienstvereinbarung eintragen (Werte unter „Regeln“)
 - Mindestbesetzung und Schichtzeiten der Station prüfen

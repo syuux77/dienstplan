@@ -1,31 +1,62 @@
 // Plan-Vorschlag: verteilt Dienste nach Regeln (Heuristik, keine Garantie für Optimum)
 import { monthDays, parseYm, shiftYm, ABS_TYPES } from './data.js';
-import { shiftMap, activePeople, absenceMap, getCells, prevTail, sollHours, analyze } from './rules.js';
+import { shiftMap, activePeople, absenceMap, getCells, prevTail, nextHead, sollHours, planHours, carryOver, employedOn, analyze } from './rules.js';
 
 const PREF = { none: 0, few: 0.5, normal: 1, many: 1.6 };
 
+const TRIES = 16;
+
+// Bleiben Fehler übrig, werden weitere Varianten mit anderer Reihenfolge probiert. Die beste gewinnt.
 export function generate(state, key, opts = {}) {
+  let best = null;
+  for (let seed = 0; seed < TRIES; seed++) {
+    const r = attempt(state, key, opts, seed);
+    const better = !best || r.result.errors < best.result.errors
+      || (r.result.errors === best.result.errors && r.result.warns < best.result.warns);
+    if (better) best = r;
+    if (!best.result.errors) break;
+  }
+  return best;
+}
+
+// Wiederholbare Zufallszahlen: gleiche Eingaben ergeben immer denselben Vorschlag
+function random(seed) {
+  let x = seed * 2654435761 >>> 0;
+  return () => {
+    x = (x + 0x6D2B79F5) >>> 0;
+    let t = Math.imul(x ^ (x >>> 15), 1 | x);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function attempt(state, key, opts, seed) {
+  const rnd = random(seed);
   const S = state.settings;
   const R = S.rules;
   const SM = shiftMap(S);
   const days = monthDays(key);
   const D = days.length;
-  const people = activePeople(state);
+  const people = activePeople(state, key);
   const abs = absenceMap(state, key);
   const C = S.coverage;
   const keep = opts.keep !== false;
   const nightBlock = Number(opts.nightBlock) || 3;
-  const g = {}, tail = {}, lockFree = {};
+  const g = {}, tail = {}, head = {}, lockFree = {};
+  const manual = (state.plans[key] && state.plans[key].manual) || {};
   people.forEach((p) => {
-    g[p.id] = keep ? getCells(state, key, p.id).slice() : new Array(D).fill('');
+    // Behalten werden nur von Hand gesetzte Felder (auch „frei“), alles andere wird neu verteilt
+    const fix = (keep && manual[p.id]) || {};
+    g[p.id] = getCells(state, key, p.id).map((c, i) => (fix[i + 1] ? c : ''));
     tail[p.id] = prevTail(state, key, p.id);
-    lockFree[p.id] = new Set();
+    head[p.id] = nextHead(state, key, p.id);
+    lockFree[p.id] = new Set(Object.keys(fix).map(Number));
   });
   const at = (pid, d) => (abs[pid] || {})[d];
   const codeAt = (pid, d) => {
     if (d >= 1 && d <= D) return g[pid][d - 1];
     if (d < 1) { const t = tail[pid]; return t[t.length + d - 1] || ''; }
-    return '';
+    return head[pid][d - D - 1] || '';
   };
   const work = (c) => !!SM[c];
   const need = (d, code) => ((days[d - 1].freeDay ? C.weekend : C.weekday)[code]) || { total: 0, pfk: 0 };
@@ -40,18 +71,19 @@ export function generate(state, key, opts = {}) {
   const totalWE = days.filter((x) => x.wd === 5 && x.d < D).length;
   const minFreeWE = R.minFreeWeekends.on ? Math.min(R.minFreeWeekends.value, totalWE) : 0;
 
-  // Ziele: Dienste pro Person
-  const target = {}, nightTarget = {};
+  // Ziel je Person in Stunden: Monatssoll minus Gutschriften, Saldo aus den Vormonaten wird ausgeglichen,
+  // aber nur so weit, dass der Monat selbst innerhalb der erlaubten Plus-/Minusstunden bleibt
+  const carry = carryOver(state, key);
+  const HALF = 4; // halber Dienst: so weit kann ein Plan neben dem Ziel landen
+  const adjust = {}, nightTarget = {};
   people.forEach((p) => {
-    const allowed = Object.keys(SM).filter((c) => p.allowed?.[c] !== false && !(c === 'N' && p.nightPref === 'none'));
-    const avg = allowed.length ? allowed.reduce((s, c) => s + SM[c].hours, 0) / allowed.length : 7.7;
-    let credit = 0;
-    for (let d = 1; d <= D; d++) {
-      const t = at(p.id, d);
-      if (t && ABS_TYPES[t].credit && !days[d - 1].freeDay) credit += (Number(p.hoursWeek) || 0) / 5;
-    }
-    target[p.id] = Math.max(0, Math.round((sollHours(p, days) - credit) / avg));
+    const scale = (Number(p.hoursWeek) || S.fullTime) / S.fullTime;
+    const over = Math.max(0, (R.hoursOver.on ? R.hoursOver.value : 15.4) * scale - HALF);
+    const under = Math.max(0, (R.hoursUnder.on ? R.hoursUnder.value : 7.7) * scale - HALF);
+    adjust[p.id] = Math.max(-under, Math.min(over, -carry[p.id]));
   });
+  const hoursOf = (p) => planHours(p, days, SM, g[p.id], abs[p.id]);
+  const goalOf = (p) => sollHours(p, days, S, g[p.id], abs[p.id]) + adjust[p.id];
 
   const restOk = (p, d, c) => {
     const minRest = p.restrictions.includes('jarbschg') ? 12 : S.minRest;
@@ -75,35 +107,35 @@ export function generate(state, key, opts = {}) {
   const runLen = (p, d, pred) => {
     let back = 0, fwd = 0;
     for (let k = d - 1; k >= d - 30 && pred(codeAt(p.id, k)); k--) back++;
-    for (let k = d + 1; k <= D && pred(codeAt(p.id, k)); k++) fwd++;
+    for (let k = d + 1; k <= D + head[p.id].length && pred(codeAt(p.id, k)); k++) fwd++;
     return back + 1 + fwd;
   };
-  const shiftsOf = (p) => g[p.id].filter(work).length;
   const nightsOf = (p) => g[p.id].filter((c) => c === 'N').length;
 
   const eligible = (p, d, c, relax) => {
     if (g[p.id][d - 1]) return false;
     const t = at(p.id, d);
     if (t && !(relax >= 1 && t === 'W' && opts.wishes === false)) return false;
-    if (lockFree[p.id].has(d)) return false;
+    if (lockFree[p.id].has(d) || !employedOn(p, days[d - 1].iso)) return false;
     if (!restrOk(p, c)) return false;
     if ((p.fixedOff || []).includes(days[d - 1].wd)) return false;
     if (!restOk(p, d, c)) return false;
     const maxW = p.restrictions.includes('jarbschg') ? Math.min(5, R.maxWorkConsec.value) : (R.maxWorkConsec.on ? R.maxWorkConsec.value : 99);
     if (runLen(p, d, work) > maxW) return false;
     if (c === 'N' && runLen(p, d, (x) => x === 'N') > maxNfor(p)) return false;
+    if (c === 'N' && p.nightMax !== '' && p.nightMax != null && nightsOf(p) >= Number(p.nightMax)) return false;
     // Nach Nachtblock freie Tage einhalten
-    if (c !== 'N' && offAfter) {
+    if (offAfter) {
       for (let k = 1; k <= offAfter; k++) {
         const x = codeAt(p.id, d - k);
-        if (x === 'N') return false;
+        if (x === 'N' && (c !== 'N' || k > 1)) return false;
         if (work(x)) break;
       }
     }
     if (c === 'N' && offAfter && codeAt(p.id, d + 1) !== 'N') {
       for (let k = 1; k <= offAfter; k++) if (work(codeAt(p.id, d + k))) return false;
     }
-    if (shiftsOf(p) >= target[p.id] + (relax ? 2 : 0)) return false;
+    if (goalOf(p) - hoursOf(p) + relax * 4 * HALF < SM[c].hours / 2) return false;
     return true;
   };
 
@@ -132,6 +164,7 @@ export function generate(state, key, opts = {}) {
       });
       t -= delta * 0.5;
     }
+    t = Math.max(t, Number(p.nightMin) || 0);
     if (p.nightMax !== '' && p.nightMax != null) t = Math.min(t, Number(p.nightMax));
     nightTarget[p.id] = Math.max(0.1, t);
   });
@@ -185,7 +218,7 @@ export function generate(state, key, opts = {}) {
             return ok;
           });
           if (cands.length) {
-            const ns = (p) => nightsOf(p) / nightTarget[p.id] + (!needPfk && p.qual === 'PFK' ? 0.25 : 0) - (needLead && p.lead ? 0.5 : 0) - (p.nightPref === 'many' ? 0.1 : 0) + wePenalty(p, d, L);
+            const ns = (p) => nightsOf(p) / nightTarget[p.id] + (!needPfk && p.qual === 'PFK' ? 0.25 : 0) - (needLead && p.lead ? 0.5 : 0) - (p.nightPref === 'many' ? 0.1 : 0) - (nightsOf(p) < (Number(p.nightMin) || 0) ? 1 : 0) + wePenalty(p, d, L);
             cands.sort((a, b) => ns(a) - ns(b));
             best = { p: cands[0], L };
             break;
@@ -203,7 +236,7 @@ export function generate(state, key, opts = {}) {
   // 2) Tagdienste
   const dayCodes = S.shifts.map((s) => s.code).filter((c) => c !== 'N');
   const score = (p, d, c) => {
-    let s = shiftsOf(p) / Math.max(1, target[p.id]);
+    let s = hoursOf(p) / Math.max(2 * HALF, goalOf(p));
     const y = codeAt(p.id, d - 1);
     if (y === c) s -= 0.15; else if (work(y)) s -= 0.05;
     if (runLen(p, d, work) >= 5) s += 0.2;
@@ -221,7 +254,14 @@ export function generate(state, key, opts = {}) {
   // Wochenenden zuerst (Sa + So möglichst mit denselben Personen), dann die Wochentage
   const order = [];
   days.forEach((x) => { if (x.wd === 5 || x.wd === 6) order.push(x.d); });
-  days.forEach((x) => { if (x.wd < 5) order.push(x.d); });
+  const weekdays = days.filter((x) => x.wd < 5).map((x) => x.d);
+  if (seed) {
+    for (let i = weekdays.length - 1; i > 0; i--) {
+      const j = Math.floor(rnd() * (i + 1));
+      [weekdays[i], weekdays[j]] = [weekdays[j], weekdays[i]];
+    }
+  }
+  order.push(...weekdays);
   const fill = (relax) => {
     for (const d of order) {
       for (const c of dayCodes) {
@@ -243,11 +283,13 @@ export function generate(state, key, opts = {}) {
   };
   fill(0);
   fill(1);
+  // Besetzung ist Muss, Überstunden sind nur ein Hinweis: im Engpass mehr Stunden zulassen
+  if (C.hard && !(R.hoursOver.on && R.hoursOver.hard)) fill(2);
 
   // 3) Restliche Stunden auffüllen (auch Azubis), an Tagen mit der dünnsten Besetzung
   people.forEach((p) => {
     let guard = 0;
-    while (shiftsOf(p) < target[p.id] && guard++ < 40) {
+    while (guard++ < 40) {
       let best = null;
       for (let d = 1; d <= D; d++) {
         for (const c of dayCodes) {
@@ -264,5 +306,5 @@ export function generate(state, key, opts = {}) {
   });
 
   const result = analyze(state, key, g);
-  return { cells: g, result, target };
+  return { cells: g, result };
 }

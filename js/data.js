@@ -1,6 +1,9 @@
 // Datenmodell, Speicher im Browser, Datums- und Feiertagshilfen
 export const STORAGE_KEY = 'dienstplan.v1';
 export const BACKUP_KEY = 'dienstplan.lastBackup';
+export const AUTO_PREFIX = 'dienstplan.auto.'; // automatische Zwischenstände
+export const BROKEN_PREFIX = 'dienstplan.defekt.'; // beiseitegelegte, unlesbare Daten
+const AUTO_KEEP = 7;
 
 export const WD = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
 export const MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
@@ -49,6 +52,7 @@ export function defaultSettings() {
       maxWishes: { on: true, hard: false, value: 3 },
     },
     minRest: 11,
+    tariffHolidays: true,
     fullTime: 38.5,
     dvSource: '',
     excelMap: { F: 'F', S: 'S', N: 'N', U: 'U', W: 'WF', FB: 'FB', BS: 'BS', AB: '', FA: 'FA', '': '' },
@@ -61,15 +65,54 @@ export function emptyState() {
   return { v: 1, settings: defaultSettings(), people: [], absences: [], plans: {}, nextId: 1 };
 }
 
+let lastRaw = null; // zuletzt gelesener oder geschriebener, lesbarer Stand
+let lastSeen = null; // dasselbe, auch wenn der Stand unlesbar war
+
+// Liest den Speicher. Unlesbare Daten werden beiseitegelegt, nie überschrieben.
 export function load() {
+  const raw = localStorage.getItem(STORAGE_KEY);
+  lastSeen = raw;
+  lastRaw = null;
+  if (!raw) return { state: emptyState(), broken: null };
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return emptyState();
-    return migrate(JSON.parse(raw));
+    const state = parseState(raw);
+    lastRaw = raw;
+    return { state, broken: null };
   } catch (e) {
     console.error(e);
-    return emptyState();
+    let key = brokenKeys().find((k) => localStorage.getItem(k) === raw);
+    if (!key) {
+      key = BROKEN_PREFIX + new Date().toISOString();
+      try { localStorage.setItem(key, raw); } catch (err) { console.error(err); }
+    }
+    return { state: emptyState(), broken: raw };
   }
+}
+
+export function parseState(raw) {
+  const s = JSON.parse(raw);
+  if (!s || typeof s !== 'object' || !Array.isArray(s.people)) throw new Error('Daten unvollständig');
+  return migrate(s);
+}
+
+// Hat ein anderer Tab seit dem letzten Lesen oder Schreiben gespeichert?
+export const changedElsewhere = () => localStorage.getItem(STORAGE_KEY) !== lastSeen;
+
+const keysWith = (prefix) => Object.keys(localStorage).filter((k) => k.startsWith(prefix)).sort().reverse();
+export const autoKeys = () => keysWith(AUTO_PREFIX);
+export const brokenKeys = () => keysWith(BROKEN_PREFIX);
+
+// Hebt den bisherigen Stand auf: einmal pro Tag vor der ersten Änderung, mit force immer
+export function keepAuto(force) {
+  if (!lastRaw || JSON.parse(lastRaw).people.length === 0) return;
+  const now = new Date().toISOString();
+  if (!force && autoKeys().some((k) => k.startsWith(AUTO_PREFIX + now.slice(0, 10)))) return;
+  try { localStorage.setItem(AUTO_PREFIX + now, lastRaw); } catch (e) { console.error(e); }
+  autoKeys().slice(AUTO_KEEP).forEach((k) => localStorage.removeItem(k));
+}
+
+export function clearCopies() {
+  [...autoKeys(), ...brokenKeys()].forEach((k) => localStorage.removeItem(k));
 }
 
 export function migrate(s) {
@@ -88,12 +131,40 @@ export function migrate(s) {
     p.allowed = p.allowed || { F: true, S: true, N: true };
     p.fixedOff = p.fixedOff || [];
     p.restrictions = p.restrictions || [];
+    p.from = p.from || '';
+    p.until = p.until || '';
+    if (p.archived) p.until = p.until || lastWorked(s, p.id);
+    delete p.archived;
+  });
+  // Ältere Pläne kennen keine Markierung „von Hand“: alles Vorhandene gilt als fest
+  Object.values(s.plans).forEach((plan) => {
+    plan.cells = plan.cells || {};
+    if (plan.manual) return;
+    plan.manual = {};
+    Object.entries(plan.cells).forEach(([pid, row]) => row.forEach((c, i) => {
+      if (c) (plan.manual[pid] = plan.manual[pid] || {})[i + 1] = 1;
+    }));
   });
   return s;
 }
 
+// Letzter Tag mit Dienst, höchstens gestern (für früher archivierte Personen ohne Austrittsdatum)
+function lastWorked(s, pid) {
+  const yesterday = addDays(todayIso(), -1);
+  let last = '';
+  Object.entries(s.plans).forEach(([key, plan]) => ((plan.cells || {})[pid] || []).forEach((c, i) => {
+    const iso = `${key}-${pad(i + 1)}`;
+    if (c && iso <= yesterday && iso > last) last = iso;
+  }));
+  return last || yesterday;
+}
+
 export function save(state) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  keepAuto(false);
+  const raw = JSON.stringify(state);
+  localStorage.setItem(STORAGE_KEY, raw);
+  lastRaw = raw;
+  lastSeen = raw;
 }
 
 export function newId(state, prefix) {
@@ -110,6 +181,12 @@ export function parseYm(key) {
 export const daysInMonth = (y, m) => new Date(y, m + 1, 0).getDate();
 export const weekdayIdx = (y, m, d) => (new Date(y, m, d).getDay() + 6) % 7; // 0=Mo
 export const isoDate = (y, m, d) => `${y}-${pad(m + 1)}-${pad(d)}`;
+export const todayIso = () => { const t = new Date(); return isoDate(t.getFullYear(), t.getMonth(), t.getDate()); };
+export function addDays(iso, n) {
+  const x = new Date(iso + 'T12:00:00');
+  x.setDate(x.getDate() + n);
+  return isoDate(x.getFullYear(), x.getMonth(), x.getDate());
+}
 export function shiftYm(key, delta) {
   const { y, m } = parseYm(key);
   const dt = new Date(y, m + delta, 1);
